@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Post-processing and visualization script for the PsychoPy Reaction Time
+(Index Finger vs. Thumb) experiment.
+
+Reads a PsychoPy-generated CSV file, filters valid hits, removes outliers
+(< 100 ms anticipatory responses and slow IQR outliers), prints summary
+statistics, optionally appends the summary to the CSV, and saves an RT
+distribution histogram.
+"""
+
+import argparse
+import os
+import pandas as pd
+import matplotlib.pyplot as plt
+
+
+def remove_outliers(series: pd.Series, min_rt_ms: float = 100.0) -> pd.Series:
+    """
+    Remove anticipatory responses (< min_rt_ms) and slow outliers using
+    the Interquartile Range (IQR) upper fence (Q3 + 1.5 * IQR).
+    """
+    filtered = series[series >= min_rt_ms]
+    if filtered.empty:
+        return filtered
+
+    q1 = filtered.quantile(0.25)
+    q3 = filtered.quantile(0.75)
+    iqr = q3 - q1
+    upper_bound = q3 + 1.5 * iqr
+    return filtered[filtered <= upper_bound]
+
+
+def analyze_rt_data(csv_path: str, append_summary: bool = False, show_plot: bool = True) -> None:
+    """Load, clean, summarize, and plot reaction time data from a PsychoPy CSV."""
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"CSV file not found: {csv_path}")
+
+    df = pd.read_csv(csv_path)
+
+    # Filter for valid hits and coerce RT_ms to numeric
+    hits = df[df["Outcome"] == "Hit"].copy()
+    hits["RT_ms"] = pd.to_numeric(hits["RT_ms"], errors="coerce").dropna()
+
+    index_raw = hits[hits["Finger_Condition"] == "INDEX FINGER"]["RT_ms"]
+    thumb_raw = hits[hits["Finger_Condition"] == "THUMB"]["RT_ms"]
+
+    index_clean = remove_outliers(index_raw)
+    thumb_clean = remove_outliers(thumb_raw)
+
+    index_mean = index_clean.mean() if not index_clean.empty else float("nan")
+    thumb_mean = thumb_clean.mean() if not thumb_clean.empty else float("nan")
+
+    # Determine comparison conclusion
+    if pd.notna(index_mean) and pd.notna(thumb_mean):
+        if thumb_mean > index_mean:
+            conclusion = f"Index Finger was faster by {thumb_mean - index_mean:.1f} ms."
+        elif index_mean > thumb_mean:
+            conclusion = f"Thumb was faster by {index_mean - thumb_mean:.1f} ms."
+        else:
+            conclusion = "Reaction times were tied."
+    else:
+        conclusion = "Insufficient data to compare conditions."
+
+    # Print console summary
+    print("=" * 50)
+    print("EXPERIMENT RESULTS")
+    print("=" * 50)
+    print(f"INDEX FINGER | Hits: {len(index_raw)} | Outliers Removed: {len(index_raw) - len(index_clean)} | Clean Mean: {index_mean:.1f} ms")
+    print(f"THUMB        | Hits: {len(thumb_raw)} | Outliers Removed: {len(thumb_raw) - len(thumb_clean)} | Clean Mean: {thumb_mean:.1f} ms")
+    print("-" * 50)
+    print(f"CONCLUSION: {conclusion}")
+    print("=" * 50)
+
+    # Optionally append summary block to the CSV
+    if append_summary:
+        with open(csv_path, "a", encoding="utf-8") as f:
+            f.write("\n\n--- DATA SUMMARY ---\n")
+            f.write("Condition,Mean RT (ms),Total Hits,Outliers Removed\n")
+            f.write(f"Index Finger,{index_mean:.2f},{len(index_raw)},{len(index_raw) - len(index_clean)}\n")
+            f.write(f"Thumb,{thumb_mean:.2f},{len(thumb_raw)},{len(thumb_raw) - len(thumb_clean)}\n\n")
+            f.write(f"Conclusion,{conclusion}\n")
+        print(f"Summary appended to: {csv_path}")
+
+    # Plot RT distribution histogram
+    if not index_clean.empty or not thumb_clean.empty:
+        plt.figure(figsize=(10, 6))
+        if not index_clean.empty:
+            plt.hist(
+                index_clean,
+                bins=10,
+                alpha=0.6,
+                color="#2ca02c",
+                edgecolor="black",
+                label=f"Index Finger (Mean: {index_mean:.0f} ms)",
+            )
+        if not thumb_clean.empty:
+            plt.hist(
+                thumb_clean,
+                bins=10,
+                alpha=0.6,
+                color="#d62728",
+                edgecolor="black",
+                label=f"Thumb (Mean: {thumb_mean:.0f} ms)",
+            )
+
+        base_name = os.path.splitext(os.path.basename(csv_path))[0]
+        plt.title(f"Reaction Time Distribution (Cleaned): Index vs. Thumb\n({base_name})", fontsize=14)
+        plt.xlabel("Reaction Time (ms)", fontsize=12)
+        plt.ylabel("Number of Instances", fontsize=12)
+        plt.legend(fontsize=11)
+        plt.grid(axis="y", alpha=0.5, linestyle="--")
+        plt.tight_layout()
+
+        plot_path = os.path.splitext(csv_path)[0] + "_graph.png"
+        plt.savefig(plot_path, dpi=300)
+        print(f"Graph saved to: {plot_path}")
+
+        if show_plot:
+            plt.show(block=True)
+        else:
+            plt.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Post-process PsychoPy Reaction Time CSV data and plot RT distributions."
+    )
+    parser.add_argument("csv_file", help="Path to the PsychoPy output CSV file.")
+    parser.add_argument(
+        "--append-summary",
+        action="store_true",
+        help="Append the cleaned summary table to the bottom of the input CSV.",
+    )
+    parser.add_argument(
+        "--no-show",
+        action="store_true",
+        help="Save the plot without opening an interactive window.",
+    )
+    args = parser.parse_args()
+
+    analyze_rt_data(
+        csv_path=args.csv_file,
+        append_summary=args.append_summary,
+        show_plot=not args.no_show,
+    )
+
+
+if __name__ == "__main__":
+    main()
